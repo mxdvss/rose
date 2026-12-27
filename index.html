@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1a0b12">
+<meta property="og:title" content="Для тебя 🌹">
+<title>для тебя</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#190b12}
+body{background:radial-gradient(ellipse 85% 60% at 50% 48%,#48142a 0,#2a0f1c 45%,#150910 100%)}
+canvas{position:fixed;inset:0;width:100%;height:100%;animation:appear 2.5s ease both}
+#glow{filter:blur(22px);opacity:.75;animation:appear 2.5s ease both,pulse 5s ease-in-out 2.5s infinite}
+h1{position:fixed;z-index:1;top:calc(env(safe-area-inset-top) + 5vh);width:100%;margin:0;text-align:center;
+font:300 clamp(22px,6vw,34px) -apple-system,Roboto,sans-serif;color:#d9c6cc;animation:appear 3s ease both}
+@keyframes appear{from{opacity:0}}
+@keyframes pulse{50%{opacity:1}}
+</style>
+</head>
+<body>
+<h1>для тебя:</h1>
+<canvas id="glow" aria-hidden="true"></canvas>
+<canvas id="rose" role="img" aria-label="Раскрывающаяся роза"></canvas>
+<script>
+const cv = document.getElementById('rose'), ctx = cv.getContext('2d');
+const glow = document.getElementById('glow'), gctx = glow.getContext('2d');
+const TAU = Math.PI * 2;
+const clamp = x => Math.max(0, Math.min(1, x));
+const mix = (a, b, t) => a + (b - a) * t;
+const ease = t => t * t * t * (t * (t * 6 - 15) + 10);   // smootherstep
+
+// [лепестков в слое, длина]: от сердцевины наружу
+const LAYERS = [[3, .46], [4, .62], [5, .82], [6, 1.02], [7, 1.2]];
+let W, H, S, masks = [], drops = [];
+
+// Маска из строк «для•тебя»: сквозь неё видны цветные лепестки
+function makeMask(cell) {
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const m = c.getContext('2d'), text = 'для•тебя•';
+  m.font = `bold ${cell * 1.25}px Menlo,Consolas,monospace`;
+  m.textBaseline = 'top';
+  for (let y = 0, row = 0; y < H; y += cell, row++)
+    for (let x = 0, i = row * 3; x < W; x += cell * .74, i++) {
+      m.fillStyle = `rgba(255,255,255,${.62 + Math.random() * .38})`;
+      m.fillText(text[i % text.length], x, y);
+    }
+  return c;
+}
+
+function resize() {
+  const d = Math.min(devicePixelRatio || 1, 2);
+  W = cv.width = Math.round(innerWidth * d);
+  H = cv.height = Math.round(innerHeight * d);
+  glow.width = W >> 2; glow.height = H >> 2;
+  S = Math.min(W * .39, H * .28);
+  const cell = Math.max(5, Math.round(S / 55));
+  masks = [0, 1, 2].map(() => makeMask(cell));
+  drops = Array.from({length: 26}, () => ({
+    x: Math.random(), y: Math.random(), r: 1 + Math.random() ** 4 * 9,
+    v: .006 + Math.random() * .018, p: Math.random() * TAU
+  }));
+}
+
+// Точка лепестка: u — от основания к краю, v — поперёк (-1..1)
+function spine(L, layer, b, u) {
+  let r = .03 + layer * .018, y = 0;
+  const n = 10, tilt = mix(.06, .3 + layer * .235, b);
+  for (let i = 0; i < n; i++) {
+    const s = u * (i + .5) / n;
+    const a = tilt + (1 - b) * .8 * (1 - 1.95 * s) + b * (-.35 + (.45 + layer * .09) * s * s);
+    r += Math.sin(a) * L * u / n;
+    y += Math.cos(a) * L * u / n;
+  }
+  return [r, y];
+}
+
+function petal(p, u, v, yaw, breathe) {
+  const {L, layer, b, phi} = p;
+  const uu = u * (1 - .2 * v * v * v * v);            // скруглённый край
+  const [r, y] = spine(L, layer, b, uu);
+  const w = L * mix(.52, .46, b) * Math.pow(Math.sin(Math.PI * (.04 + .82 * uu)), .7);
+  const th = phi + v * Math.min(w / Math.max(r, .1), 1.35); // обёрнут вокруг бутона
+  const ph = phi + yaw;
+  const bx = Math.sin(th + yaw) * r, bz = Math.cos(th + yaw) * r;
+  const fx = Math.sin(ph) * r + Math.cos(ph) * v * w;       // плоский раскрытый
+  const fz = Math.cos(ph) * r - Math.sin(ph) * v * w;
+  const x = mix(bx, fx, b) * breathe, z = mix(bz, fz, b) * breathe;
+  const yy = y + b * v * v * w * .28 + layer * .012;
+  const T = .92, up = yy * Math.cos(T) - z * Math.sin(T);
+  const depth = z * Math.cos(T) + yy * Math.sin(T);
+  const k = S * 4.5 / (4.5 - depth);
+  return [W / 2 + x * k, H * .5 - (up - mix(.45, .15, b)) * k, depth];
+}
+
+// Цикл: бутон 2 с → раскрытие 8 с → цветение 5 с → закрытие 8 с
+function bloomAt(t) {
+  t %= 23;
+  if (t < 2) return 0;
+  if (t < 10) return (t - 2) / 8;
+  if (t < 15) return 1;
+  return 1 - (t - 15) / 8;
+}
+
+let start;
+function frame(now) {
+  start ??= now;
+  const t = (now - start) / 1000, g = bloomAt(t);
+  const yaw = Math.sin(t * .22) * .22 + .25;
+  const petals = [];
+  LAYERS.forEach(([n, L], layer) => {
+    for (let i = 0; i < n; i++) {
+      // у каждого лепестка своя задержка: сначала внутренние
+      const b = ease(clamp((g - layer * .08 - i * .012) / .6));
+      const p = {L, layer, b, phi: TAU * i / n + layer * .93};
+      const breathe = 1 + .012 * Math.sin(t * 1.3 + i * 2 + layer);
+      const P = (u, v) => petal(p, u, v, yaw, breathe);
+      const pts = [];
+      for (let j = 0; j <= 12; j++) pts.push(P(j / 12, -1));
+      for (let j = 1; j < 14; j++) pts.push(P(1, -1 + j / 7));
+      for (let j = 12; j >= 0; j--) pts.push(P(j / 12, 1));
+      petals.push({pts, base: P(0, 0), tip: P(1, 0), layer,
+                   z: P(.6, 0)[2]});
+    }
+  });
+  petals.sort((a, b) => a.z - b.z);
+
+  ctx.clearRect(0, 0, W, H);
+  for (const p of petals) {
+    const gr = ctx.createLinearGradient(p.base[0], p.base[1], p.tip[0], p.tip[1]);
+    gr.addColorStop(0, '#48061a');
+    gr.addColorStop(.45, p.layer < 2 ? '#d3123f' : '#c4204a');
+    gr.addColorStop(.78, '#e8607a');
+    gr.addColorStop(1, '#ffd3d6');
+    ctx.beginPath();
+    p.pts.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]));
+    ctx.closePath();
+    ctx.fillStyle = gr; ctx.fill();
+    ctx.strokeStyle = 'rgba(35,3,14,.85)';   // тень между лепестками
+    ctx.lineWidth = S * .025; ctx.stroke();
+  }
+
+  gctx.clearRect(0, 0, glow.width, glow.height);
+  gctx.drawImage(cv, 0, 0, glow.width, glow.height);
+
+  // оставляем цвет только внутри букв, под ними — полупрозрачное тело
+  const body = ctx.canvas;
+  under.width !== W && (under.width = W);
+  under.height !== H && (under.height = H);
+  uctx.clearRect(0, 0, W, H);
+  uctx.drawImage(body, 0, 0);
+  ctx.globalCompositeOperation = 'destination-in';
+  ctx.drawImage(masks[Math.floor(t * 4) % 3], 0, 0);
+  ctx.globalCompositeOperation = 'destination-over';
+  ctx.globalAlpha = .38; ctx.drawImage(under, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+
+  drops.forEach((d, i) => {                 // парящие лепестки и искры
+    const x = (d.x + Math.sin(t * .3 + d.p) * .03) * W;
+    const y = ((d.y + t * d.v) % 1.1 - .05) * H;
+    ctx.fillStyle = `rgba(232,70,110,${.3 + .3 * Math.sin(t + d.p)})`;
+    ctx.beginPath();
+    const r = d.r * W / 800 + 1;
+    ctx.ellipse(x, y, r, r * .62, t * .4 + i, 0, TAU);
+    ctx.fill();
+  });
+  requestAnimationFrame(frame);
+}
+const under = document.createElement('canvas'), uctx = under.getContext('2d');
+addEventListener('resize', resize);
+resize();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
